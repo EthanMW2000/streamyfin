@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen } from "@testing-library/react-native";
+import { act, fireEvent, render, screen } from "@testing-library/react-native";
 import { createStore, Provider as JotaiProvider } from "jotai";
 import { TV_CHANNEL_GRID_PAGE_SIZE } from "@/constants/TVSizes";
 import { usePlayMedia } from "@/hooks/usePlayMedia";
@@ -21,6 +21,30 @@ jest.mock("@/components/tv/hooks/useTVFocusAnimation", () => ({
     animatedStyle: {},
   }),
 }));
+
+const renderChannelsGrid = async (
+  api: ReturnType<typeof makeApi>,
+  playMedia = jest.fn().mockResolvedValue(true),
+) => {
+  jest.mocked(usePlayMedia).mockReturnValue(playMedia);
+  const store = createStore();
+  store.set(apiAtom, api);
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: { gcTime: Number.POSITIVE_INFINITY, retry: false },
+    },
+  });
+
+  await render(
+    <QueryClientProvider client={client}>
+      <JotaiProvider store={store}>
+        <TVChannelsGrid />
+      </JotaiProvider>
+    </QueryClientProvider>,
+  );
+
+  return { client, playMedia };
+};
 
 test("requests and mounts only the selected page of a large channel lineup", async () => {
   const api = makeApi();
@@ -47,23 +71,7 @@ test("requests and mounts only the selected page of a large channel lineup", asy
       },
     ];
   });
-  const playMedia = jest.fn().mockResolvedValue(true);
-  jest.mocked(usePlayMedia).mockReturnValue(playMedia);
-  const store = createStore();
-  store.set(apiAtom, api);
-  const client = new QueryClient({
-    defaultOptions: {
-      queries: { gcTime: Number.POSITIVE_INFINITY, retry: false },
-    },
-  });
-
-  await render(
-    <QueryClientProvider client={client}>
-      <JotaiProvider store={store}>
-        <TVChannelsGrid />
-      </JotaiProvider>
-    </QueryClientProvider>,
-  );
+  const { playMedia } = await renderChannelsGrid(api);
 
   await screen.findByText("Fixture channel 0");
   expect(requests).toEqual([{ start: 0, limit: TV_CHANNEL_GRID_PAGE_SIZE }]);
@@ -92,4 +100,61 @@ test("requests and mounts only the selected page of a large channel lineup", asy
   await fireEvent.press(screen.getByText("live_tv.previous"));
   await screen.findByText("Fixture channel 0");
   expect(requests).toHaveLength(2);
+});
+
+const firstPage = {
+  Items: [{ Id: "channel-1", Name: "Cached channel", Type: "TvChannel" }],
+  TotalRecordCount: TV_CHANNEL_GRID_PAGE_SIZE * 3,
+};
+
+test("keeps paging controls available when a new page fails to load", async () => {
+  const api = makeApi();
+  const requests: number[] = [];
+  api.mock.onGet(/\/LiveTv\/Channels\?/).reply(({ url }) => {
+    const start = Number(
+      new URL(url!, api.basePath).searchParams.get("startIndex"),
+    );
+    requests.push(start);
+    return start === 0 ? [200, firstPage] : [503];
+  });
+  await renderChannelsGrid(api);
+  await screen.findByText("Cached channel");
+
+  await fireEvent.press(screen.getByText("live_tv.next"));
+  await screen.findByText("home.retry");
+  expect(screen.queryByText("Cached channel")).toBeNull();
+  expect(screen.getByText("live_tv.next")).toBeOnTheScreen();
+
+  await fireEvent.press(screen.getByText("home.retry"));
+  await screen.findByText("home.retry");
+  await fireEvent.press(screen.getByText("live_tv.previous"));
+
+  await screen.findByText("Cached channel");
+  expect(requests).toEqual([
+    0,
+    TV_CHANNEL_GRID_PAGE_SIZE,
+    TV_CHANNEL_GRID_PAGE_SIZE,
+  ]);
+  expect(screen.queryByText("home.retry")).toBeNull();
+});
+
+test("keeps a cached page visible and playable when a background refresh fails", async () => {
+  const api = makeApi();
+  const channels = api.mock.onGet(/\/LiveTv\/Channels\?/);
+  channels.replyOnce(200, firstPage);
+  channels.reply(503);
+  const { client, playMedia } = await renderChannelsGrid(api);
+  await screen.findByText("Cached channel");
+
+  await act(async () => {
+    await client.invalidateQueries({ queryKey: ["livetv", "channels-grid"] });
+  });
+
+  await screen.findByText("live_tv.channels_refresh_failed");
+  expect(screen.queryByText("home.retry")).toBeNull();
+  await fireEvent.press(screen.getByText("Cached channel"));
+  expect(playMedia).toHaveBeenCalledWith(
+    { itemId: "channel-1", offline: false },
+    { item: expect.objectContaining({ Id: "channel-1" }) },
+  );
 });

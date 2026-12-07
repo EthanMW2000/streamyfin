@@ -25,10 +25,20 @@ export const TVChannelsGrid: React.FC = () => {
   const playMedia = usePlayMedia();
   const api = useAtomValue(apiAtom);
   const user = useAtomValue(userAtom);
-  const [page, setPage] = useState(1);
+  const [{ page, lastKnownTotalPages }, setPagination] = useState({
+    page: 1,
+    lastKnownTotalPages: 0,
+  });
   const startIndex = (page - 1) * TV_CHANNEL_GRID_PAGE_SIZE;
 
-  const { data, isLoading, isPlaceholderData, isError, refetch } = useQuery({
+  const {
+    data,
+    isLoading,
+    isPlaceholderData,
+    isLoadingError,
+    isRefetchError,
+    refetch,
+  } = useQuery({
     queryKey: ["livetv", "channels-grid", api?.basePath, user?.Id, page],
     queryFn: async ({ signal }) => {
       if (!api || !user?.Id) return null;
@@ -52,9 +62,17 @@ export const TVChannelsGrid: React.FC = () => {
   });
 
   const channels = data?.Items ?? [];
-  const totalPages = Math.ceil(
-    (data?.TotalRecordCount ?? channels.length) / TV_CHANNEL_GRID_PAGE_SIZE,
-  );
+  const totalPages = data
+    ? Math.ceil(
+        (data.TotalRecordCount ?? channels.length) / TV_CHANNEL_GRID_PAGE_SIZE,
+      )
+    : lastKnownTotalPages;
+
+  const changePage = (nextPage: number) => {
+    if (!isPlaceholderData) {
+      setPagination({ page: nextPage, lastKnownTotalPages: totalPages });
+    }
+  };
 
   const handleChannelPress = useCallback(
     (channel: BaseItemDto) => {
@@ -63,16 +81,6 @@ export const TVChannelsGrid: React.FC = () => {
     },
     [playMedia],
   );
-
-  if (isError) {
-    return (
-      <View style={styles.emptyContainer}>
-        <TVButton variant='secondary' onPress={() => void refetch()}>
-          <Text style={{ fontSize: typography.body }}>{t("home.retry")}</Text>
-        </TVButton>
-      </View>
-    );
-  }
 
   return (
     <View style={styles.container}>
@@ -87,16 +95,23 @@ export const TVChannelsGrid: React.FC = () => {
             currentPage={page}
             totalPages={Math.max(page, totalPages)}
             extendFocusArea
-            onPrevious={() => {
-              if (!isPlaceholderData) setPage(Math.max(1, page - 1));
-            }}
-            onNext={() => {
-              if (!isPlaceholderData && page < totalPages) setPage(page + 1);
-            }}
+            onPrevious={() => changePage(page - 1)}
+            onNext={() => changePage(page + 1)}
           />
         </View>
       )}
-      {isLoading || isPlaceholderData ? (
+      {isRefetchError && (
+        <Text style={[styles.refreshError, { fontSize: typography.callout }]}>
+          {t("live_tv.channels_refresh_failed")}
+        </Text>
+      )}
+      {isLoadingError ? (
+        <View style={styles.emptyContainer}>
+          <TVButton variant='secondary' onPress={() => void refetch()}>
+            <Text style={{ fontSize: typography.body }}>{t("home.retry")}</Text>
+          </TVButton>
+        </View>
+      ) : isLoading || isPlaceholderData ? (
         <View style={styles.loadingContainer}>
           <ActivityIndicator size='large' color='#FFFFFF' />
         </View>
@@ -162,6 +177,10 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   emptyText: {
+    color: "rgba(255, 255, 255, 0.6)",
+  },
+  refreshError: {
+    textAlign: "center",
     color: "rgba(255, 255, 255, 0.6)",
   },
 });

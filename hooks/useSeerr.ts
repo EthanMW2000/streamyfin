@@ -24,6 +24,7 @@ import {
 import {
   customHeadersVersionAtom,
   getIntegrationHeaders,
+  heldBackOrigin,
 } from "@/utils/customHeaders";
 import { isAbortLikeError } from "@/utils/errors";
 import { logAndCaptureError, writeErrorLog, writeToLog } from "@/utils/log";
@@ -189,6 +190,7 @@ export class SeerrApi {
     customHeaders?: Record<string, string>,
     apiKey?: string,
     private stillCurrent: () => boolean = () => true,
+    private onSessionEnded?: () => void,
   ) {
     this.axios = axios.create({
       baseURL: baseUrl,
@@ -599,6 +601,7 @@ export class SeerrApi {
       this.customHeaders,
       this.apiKey,
       this.stillCurrent,
+      this.onSessionEnded,
     );
     api.actAsUserId = this.actAsUserId;
     api.cacheImages = true;
@@ -694,6 +697,7 @@ export class SeerrApi {
           this.ownsStoredSession()
         ) {
           clearSeerrStorageData();
+          this.onSessionEnded?.();
         }
         return Promise.reject(error);
       },
@@ -814,6 +818,13 @@ export const useSeerr = () => {
         // Reads leave together: one refused late, without the headers sent
         // since, erased the session the next client had just been given.
         () => jotaiStore.get(seerrClientBasisAtom) === basis,
+        () => {
+          // While custom headers are held back for a new origin, wait for the
+          // user to send them before clearing the in-memory session.
+          if (!heldBackOrigin("seerr", url)) {
+            jotaiStore.set(endErasedSeerrSessionAtom);
+          }
+        },
       );
       api.actAsUserId = user.id;
       return api;

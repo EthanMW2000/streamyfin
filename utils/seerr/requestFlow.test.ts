@@ -166,14 +166,19 @@ describe("sendSeerrRequest, the same request twice", () => {
 });
 
 describe("endsSeerrSession", () => {
-  test("ends it on a read refused", () => {
+  test("ends it on a read refused or without a cookie", () => {
     expect(endsSeerrSession(403, "get", "/api/v1/discover/movies")).toBe(true);
     expect(endsSeerrSession(403, undefined, "/api/v1/auth/me")).toBe(true);
+    expect(endsSeerrSession(401, "get", "/api/v1/discover/movies")).toBe(true);
+    expect(endsSeerrSession(401, undefined, "/api/v1/settings/discover")).toBe(
+      true,
+    );
   });
 
   test("keeps it when an action is refused", () => {
     expect(endsSeerrSession(403, "post", "/api/v1/request")).toBe(false);
     expect(endsSeerrSession(403, "put", "/api/v1/request/7")).toBe(false);
+    expect(endsSeerrSession(401, "post", "/api/v1/auth/jellyfin")).toBe(false);
   });
 
   // Another user's request, read without Manage Requests.
@@ -182,7 +187,7 @@ describe("endsSeerrSession", () => {
   });
 
   test("keeps it for any other answer", () => {
-    expect(endsSeerrSession(401, "get", "/api/v1/discover/movies")).toBe(false);
+    expect(endsSeerrSession(404, "get", "/api/v1/discover/movies")).toBe(false);
     expect(endsSeerrSession(500, "get", "/api/v1/discover/movies")).toBe(false);
     expect(endsSeerrSession(undefined, "get", "/api/v1/status")).toBe(false);
   });

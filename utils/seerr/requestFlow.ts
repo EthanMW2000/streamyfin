@@ -69,16 +69,17 @@ export const sendSeerrRequest = async ({
 };
 
 /**
- * Whether a Seerr answer means the session is gone. Seerr answers 403 both
- * to a request without a session and to an action the user may not take,
- * such as a request past the quota: only a read refused tells the first, and
- * not the detail of another user's request.
+ * Whether a Seerr answer means the session is gone. Seerr answers 401 when no
+ * session cookie was sent (for example once the OS drops an expired cookie) and
+ * 403 both to a stale session cookie and to an action the user may not take,
+ * such as a request past the quota: only a read refused tells the session is
+ * gone, and not the detail of another user's request.
  */
 export const endsSeerrSession = (
   status: number | undefined,
   method: string | undefined,
   path: string | undefined,
 ): boolean =>
-  status === 403 &&
+  (status === 401 || status === 403) &&
   (method ?? "get").toLowerCase() === "get" &&
   !/\/request\/\d+$/.test(path ?? "");

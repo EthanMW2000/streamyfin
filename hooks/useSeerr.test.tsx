@@ -18,8 +18,12 @@ import {
   SEERR_USER_STORAGE_KEY,
 } from "@/constants/Seerr";
 import { clearMmkv } from "@/test-utils/mmkv";
+import { clearSecureStore } from "@/test-utils/secureStore";
 import { pluginSettingsAtom } from "@/utils/atoms/settings";
-import { updateIntegrationHeaderConfig } from "@/utils/customHeaders";
+import {
+  bumpCustomHeadersVersion,
+  updateIntegrationHeaderConfig,
+} from "@/utils/customHeaders";
 import { writeToLog } from "@/utils/log";
 import { storage } from "@/utils/mmkv";
 import { DiscoverSliderType } from "@/utils/seerr/types";
@@ -428,9 +432,9 @@ describe("a sign-in to Seerr that ends after its account has left", () => {
   });
 });
 
-// A read refused with a 403 says the session is gone, and clears it.
+// A read refused with a 401 or 403 says the session is gone, and clears it.
 describe("a Seerr session refused", () => {
-  const refusing = () => {
+  const refusing = (status: 401 | 403 = 403) => {
     const api = new SeerrApi("https://seerr.example");
     let refuse = () => {};
     api.axios.defaults.adapter = (config) =>
@@ -439,8 +443,8 @@ describe("a Seerr session refused", () => {
           reject(
             new AxiosError("refused", "ERR_BAD_REQUEST", config, undefined, {
               data: {},
-              status: 403,
-              statusText: "Forbidden",
+              status,
+              statusText: status === 401 ? "Unauthorized" : "Forbidden",
               headers: {},
               config,
             }),
@@ -455,8 +459,8 @@ describe("a Seerr session refused", () => {
     storage.setAny(SEERR_COOKIES_STORAGE_KEY, ["connect.sid=first"]);
   });
 
-  test("is cleared", async () => {
-    const { api, refuse } = refusing();
+  test.each([401, 403] as const)("is cleared on %d", async (status) => {
+    const { api, refuse } = refusing(status);
     const asked = api.publicSettings().catch(() => {});
     await act(async () => {});
 
@@ -539,7 +543,7 @@ describe("a Seerr client replaced by another", () => {
     );
 
     const api = result.current.seerr.seerrApi as SeerrApi;
-    const { promise, resolve } = Promise.withResolvers<200 | 403>();
+    const { promise, resolve } = Promise.withResolvers<200 | 401 | 403>();
     api.axios.defaults.adapter = async (config) => {
       const status = await promise;
       const response = {
@@ -553,7 +557,7 @@ describe("a Seerr client replaced by another", () => {
       throw new AxiosError("no", "ERR", config, undefined, response);
     };
     const read = api.service("radarr").catch(() => {});
-    const answer = async (status: 200 | 403) => {
+    const answer = async (status: 200 | 401 | 403) => {
       resolve(status);
       await act(async () => read);
     };
@@ -566,6 +570,8 @@ describe("a Seerr client replaced by another", () => {
 
   beforeEach(() => {
     clearMmkv();
+    clearSecureStore();
+    bumpCustomHeadersVersion();
     queryClient = new QueryClient({
       defaultOptions: { queries: { gcTime: Number.POSITIVE_INFINITY } },
     });
@@ -648,7 +654,7 @@ describe("a Seerr client replaced by another", () => {
   test.each([false, true])(
     "is not one that another setting changed around, image cache %s",
     async (cacheImages) => {
-      const { answer } = await reading({ cacheImages });
+      const { result, answer } = await reading({ cacheImages });
       await act(async () =>
         store.set(pluginSettingsAtom, {
           ...store.get(pluginSettingsAtom),
@@ -658,8 +664,35 @@ describe("a Seerr client replaced by another", () => {
 
       await answer(403);
       expect(stored()).toEqual({ user: undefined, cookies: undefined });
+      expect(result.current.seerr.seerrUser).toBeUndefined();
     },
   );
+
+  // When the OS evicts an expired cookie, Seerr's OpenAPI validator rejects
+  // cookie-less reads with 401. Clearing both storage and seerrUser lets
+  // SeerrAutoLogin recover immediately without restarting the app.
+  test.each([false, true])(
+    "clears the in-memory session on a 401 read, image cache %s",
+    async (cacheImages) => {
+      const { result, answer } = await reading({ cacheImages });
+
+      await answer(401);
+      expect(stored()).toEqual({ user: undefined, cookies: undefined });
+      expect(result.current.seerr.seerrUser).toBeUndefined();
+    },
+  );
+
+  // When headers are held back for a new Seerr origin, the in-memory session
+  // stays until the user agrees to send them.
+  test("keeps the in-memory session while headers are held back", async () => {
+    setGate("s3cret");
+    provide(MOVED);
+    const { result, answer } = await reading();
+
+    await answer(401);
+    expect(stored()).toEqual({ user: undefined, cookies: undefined });
+    expect(result.current.seerr.seerrUser).toEqual({ id: 7 });
+  });
 });
 
 describe("SeerrApi.imageProxy", () => {
